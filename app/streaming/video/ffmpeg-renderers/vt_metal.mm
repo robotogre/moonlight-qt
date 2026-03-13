@@ -17,6 +17,7 @@
 #import <dispatch/dispatch.h>
 #import <Metal/Metal.h>
 #import <MetalKit/MetalKit.h>
+#include <math.h>
 
 extern "C" {
     #include <libavutil/pixdesc.h>
@@ -68,6 +69,7 @@ public:
           m_CscParamsBuffer(nullptr),
           m_VideoVertexBuffer(nullptr),
           m_OverlayTextures{},
+          m_CrosshairTexture(nullptr),
           m_OverlayLock(0),
           m_VideoPipelineState(nullptr),
           m_OverlayPipelineState(nullptr),
@@ -116,6 +118,10 @@ public:
             if (m_SwMappingTextures[i] != nullptr) {
                 [m_SwMappingTextures[i] release];
             }
+        }
+
+        if (m_CrosshairTexture != nullptr) {
+            [m_CrosshairTexture release];
         }
 
         if (m_OverlayPipelineState != nullptr) {
@@ -398,6 +404,118 @@ public:
         return m_SwMappingTextures[planeIndex];
     }
 
+    void createCrosshairTexture()
+    { @autoreleasepool {
+        const int size = 64;
+        const float cx = size / 2.0f;
+        const float cy = size / 2.0f;
+
+        // Circle geometry (from outside in): black border, color ring, white border
+        const float blackOuterR = 25.0f;   // outer edge of black border
+        const float colorOuterR = 24.0f;   // outer edge of color ring
+        const float colorInnerR = 20.0f;   // inner edge of color ring
+        const float whiteInnerR = 19.0f;   // inner edge of white border
+
+        const float lineHalf = 1.0f;
+        const float gapR = 6.0f;
+        const float dotR = 2.0f;
+
+        // Quadrant colors in BGRA: top-left=Purple, top-right=Yellow, bottom-left=Blue, bottom-right=Green
+        // Note: "top" in screen space = negative dy (y increases downward)
+        struct { uint8_t b, g, r; } quadColors[4] = {
+            { 255,   0, 180 },  // top-left: electric purple (B=255, G=0, R=180)
+            {   0, 255, 255 },  // top-right: yellow (B=0, G=255, R=255)
+            { 255, 100,   0 },  // bottom-left: electric blue (B=255, G=100, R=0)
+            {   0, 255,   0 },  // bottom-right: green (B=0, G=255, R=0)
+        };
+
+        uint8_t pixels[size * size * 4];
+        memset(pixels, 0, sizeof(pixels));
+
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                float dx = x - cx + 0.5f;
+                float dy = y - cy + 0.5f;
+                float dist = sqrtf(dx * dx + dy * dy);
+
+                uint8_t pb = 0, pg = 0, pr = 0, pa = 0;
+
+                // Determine quadrant: 0=top-left, 1=top-right, 2=bottom-left, 3=bottom-right
+                int q = (dy < 0 ? 0 : 2) + (dx >= 0 ? 1 : 0);
+
+                // Black outer border (1px ring outside the color)
+                if (dist >= colorOuterR && dist <= blackOuterR) {
+                    float aa = fminf(blackOuterR - dist, dist - colorOuterR + 0.5f);
+                    aa = fminf(fmaxf(aa, 0.0f), 1.0f);
+                    pb = 0; pg = 0; pr = 0;
+                    pa = (uint8_t)(aa * 255);
+                }
+
+                // Main color ring
+                if (dist >= colorInnerR && dist <= colorOuterR) {
+                    float edgeOuter = colorOuterR - dist;
+                    float edgeInner = dist - colorInnerR;
+                    float aa = fminf(edgeOuter, edgeInner);
+                    aa = fminf(fmaxf(aa, 0.0f), 1.0f);
+                    pb = quadColors[q].b;
+                    pg = quadColors[q].g;
+                    pr = quadColors[q].r;
+                    pa = (uint8_t)(aa * 255);
+                }
+
+                // White inner border (1px ring inside the color)
+                if (dist >= whiteInnerR && dist < colorInnerR) {
+                    float aa = fminf(dist - whiteInnerR, colorInnerR - dist + 0.5f);
+                    aa = fminf(fmaxf(aa, 0.0f), 1.0f);
+                    pb = 255; pg = 255; pr = 255;
+                    pa = (uint8_t)(aa * 255);
+                }
+
+                // Cross lines (horizontal) - quadrant colored
+                if (fabsf(dy) <= lineHalf && fabsf(dx) >= gapR && fabsf(dx) <= blackOuterR + 4.0f) {
+                    pb = quadColors[q].b;
+                    pg = quadColors[q].g;
+                    pr = quadColors[q].r;
+                    pa = 255;
+                }
+
+                // Cross lines (vertical) - quadrant colored
+                if (fabsf(dx) <= lineHalf && fabsf(dy) >= gapR && fabsf(dy) <= blackOuterR + 4.0f) {
+                    pb = quadColors[q].b;
+                    pg = quadColors[q].g;
+                    pr = quadColors[q].r;
+                    pa = 255;
+                }
+
+                // Center dot - white
+                if (dist <= dotR) {
+                    pb = 255; pg = 255; pr = 255;
+                    pa = 255;
+                }
+
+                int idx = (y * size + x) * 4;
+                pixels[idx + 0] = pb;
+                pixels[idx + 1] = pg;
+                pixels[idx + 2] = pr;
+                pixels[idx + 3] = pa;
+            }
+        }
+
+        auto texDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                          width:size
+                                                                         height:size
+                                                                      mipmapped:NO];
+        texDesc.cpuCacheMode = MTLCPUCacheModeWriteCombined;
+        texDesc.storageMode = MTLStorageModeManaged;
+        texDesc.usage = MTLTextureUsageShaderRead;
+
+        m_CrosshairTexture = [m_MetalLayer.device newTextureWithDescriptor:texDesc];
+        [m_CrosshairTexture replaceRegion:MTLRegionMake2D(0, 0, size, size)
+                              mipmapLevel:0
+                                withBytes:pixels
+                              bytesPerRow:size * 4];
+    }}
+
     // Caller frees frame after we return
     virtual void renderFrameIntoDrawable(AVFrame* frame, id<CAMetalDrawable> drawable)
     { @autoreleasepool {
@@ -522,6 +640,32 @@ public:
 
                 [overlayTexture release];
             }
+        }
+
+        // Draw crosshair at center of screen
+        if (m_CrosshairTexture && Session::get()->getOverlayManager().isCrosshairEnabled()) {
+            int texW = (int)m_CrosshairTexture.width;
+            int texH = (int)m_CrosshairTexture.height;
+            SDL_FRect crosshairRect;
+            crosshairRect.x = (m_LastDrawableWidth - texW) / 2.0f;
+            crosshairRect.y = (m_LastDrawableHeight - texH) / 2.0f;
+            crosshairRect.w = texW;
+            crosshairRect.h = texH;
+
+            StreamUtils::screenSpaceToNormalizedDeviceCoords(&crosshairRect, m_LastDrawableWidth, m_LastDrawableHeight);
+
+            Vertex crosshairVerts[] =
+            {
+                { { crosshairRect.x, crosshairRect.y, 0.0f, 1.0f }, { 0.0f, 1.0f } },
+                { { crosshairRect.x, crosshairRect.y+crosshairRect.h, 0.0f, 1.0f }, { 0.0f, 0} },
+                { { crosshairRect.x+crosshairRect.w, crosshairRect.y, 0.0f, 1.0f }, { 1.0f, 1.0f} },
+                { { crosshairRect.x+crosshairRect.w, crosshairRect.y+crosshairRect.h, 0.0f, 1.0f }, { 1.0f, 0} },
+            };
+
+            [renderEncoder setRenderPipelineState:m_OverlayPipelineState];
+            [renderEncoder setFragmentTexture:m_CrosshairTexture atIndex:0];
+            [renderEncoder setVertexBytes:crosshairVerts length:sizeof(crosshairVerts) atIndex:0];
+            [renderEncoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
 
         [renderEncoder endEncoding];
@@ -707,6 +851,9 @@ public:
 
             // Allow tearing if V-Sync is off (also requires direct display path)
             m_MetalLayer.displaySyncEnabled = params->enableVsync;
+
+            // Create crosshair overlay texture
+            createCrosshairTexture();
         }
 
         return true;
@@ -917,6 +1064,7 @@ private:
     id<MTLBuffer> m_CscParamsBuffer;
     id<MTLBuffer> m_VideoVertexBuffer;
     id<MTLTexture> m_OverlayTextures[Overlay::OverlayMax];
+    id<MTLTexture> m_CrosshairTexture;
     SDL_SpinLock m_OverlayLock;
     id<MTLRenderPipelineState> m_VideoPipelineState;
     id<MTLRenderPipelineState> m_OverlayPipelineState;

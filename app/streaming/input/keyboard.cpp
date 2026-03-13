@@ -146,6 +146,13 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
                     m_MouseForwardingDisabled ? "DISABLED" : "ENABLED");
         break;
 
+    case KeyComboToggleCrosshair:
+        Session::get()->getOverlayManager().toggleCrosshair();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Crosshair %s (Ctrl+Alt+Shift+R to toggle)",
+                    Session::get()->getOverlayManager().isCrosshairEnabled() ? "ENABLED" : "DISABLED");
+        break;
+
     case KeyComboQuitAndExit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quitAndExit key combo");

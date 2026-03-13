@@ -122,6 +122,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleMouseForwarding].scanCode = SDL_SCANCODE_T;
     m_SpecialKeyCombos[KeyComboToggleMouseForwarding].enabled = true;
 
+    m_SpecialKeyCombos[KeyComboToggleCrosshair].keyCombo = KeyComboToggleCrosshair;
+    m_SpecialKeyCombos[KeyComboToggleCrosshair].keyCode = SDLK_r;
+    m_SpecialKeyCombos[KeyComboToggleCrosshair].scanCode = SDL_SCANCODE_R;
+    m_SpecialKeyCombos[KeyComboToggleCrosshair].enabled = true;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 

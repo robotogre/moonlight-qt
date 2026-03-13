@@ -39,7 +39,12 @@ public:
 
     void setOverlayRenderer(IOverlayRenderer* renderer);
 
+    bool isCrosshairEnabled() { return m_CrosshairEnabled; }
+    void setCrosshairEnabled(bool enabled) { m_CrosshairEnabled = enabled; }
+    void toggleCrosshair() { m_CrosshairEnabled = !m_CrosshairEnabled; }
+
 private:
+    bool m_CrosshairEnabled = true;
     void notifyOverlayUpdated(OverlayType type);
 
     struct {
