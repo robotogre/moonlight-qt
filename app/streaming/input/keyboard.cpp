@@ -139,6 +139,13 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         updatePointerRegionLock();
         break;
 
+    case KeyComboToggleMouseForwarding:
+        m_MouseForwardingDisabled = !m_MouseForwardingDisabled;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Mouse forwarding %s (Ctrl+Alt+Shift+T to toggle)",
+                    m_MouseForwardingDisabled ? "DISABLED" : "ENABLED");
+        break;
+
     case KeyComboQuitAndExit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quitAndExit key combo");
