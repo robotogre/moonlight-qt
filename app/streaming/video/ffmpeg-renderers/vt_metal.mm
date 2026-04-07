@@ -80,7 +80,8 @@ public:
           m_LastFrameWidth(-1),
           m_LastFrameHeight(-1),
           m_LastDrawableWidth(-1),
-          m_LastDrawableHeight(-1)
+          m_LastDrawableHeight(-1),
+          m_LastZoomActive(false)
     {
     }
 
@@ -150,10 +151,13 @@ public:
         int drawableWidth, drawableHeight;
         SDL_Metal_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
 
+        bool zoomActive = Session::get()->isZoomActive();
+
         // Check if anything has changed since the last vertex buffer upload
         if (m_VideoVertexBuffer &&
                 frame->width == m_LastFrameWidth && frame->height == m_LastFrameHeight &&
-                drawableWidth == m_LastDrawableWidth && drawableHeight == m_LastDrawableHeight) {
+                drawableWidth == m_LastDrawableWidth && drawableHeight == m_LastDrawableHeight &&
+                zoomActive == m_LastZoomActive) {
             // Nothing to do
             return true;
         }
@@ -167,6 +171,16 @@ public:
         dst.w = drawableWidth;
         dst.h = drawableHeight;
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+
+        // Apply 2x zoom centered when F key is held
+        if (zoomActive) {
+            float cx = dst.x + dst.w / 2.0f;
+            float cy = dst.y + dst.h / 2.0f;
+            dst.w = (int)(dst.w * 3.5f);
+            dst.h = (int)(dst.h * 3.5f);
+            dst.x = (int)(cx - dst.w / 2.0f);
+            dst.y = (int)(cy - dst.h / 2.0f);
+        }
 
         // Convert screen space to normalized device coordinates
         SDL_FRect renderRect;
@@ -193,6 +207,7 @@ public:
         m_LastFrameHeight = frame->height;
         m_LastDrawableWidth = drawableWidth;
         m_LastDrawableHeight = drawableHeight;
+        m_LastZoomActive = zoomActive;
 
         return true;
     }
@@ -1076,6 +1091,7 @@ private:
     int m_LastFrameHeight;
     int m_LastDrawableWidth;
     int m_LastDrawableHeight;
+    bool m_LastZoomActive;
 };
 
 @implementation DisplayLinkDelegate {

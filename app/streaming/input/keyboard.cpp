@@ -188,6 +188,13 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         return;
     }
 
+    // F or Shift+F toggles zoom locally AND passes through to remote host
+    if (event->keysym.scancode == SDL_SCANCODE_F &&
+            !(event->keysym.mod & (KMOD_CTRL | KMOD_ALT))) {
+        Session::get()->setZoomActive(event->state == SDL_PRESSED);
+        // Fall through to forward the key to the remote host
+    }
+
     // Check for our special key combos
     if ((event->state == SDL_PRESSED) &&
             (event->keysym.mod & KMOD_CTRL) &&

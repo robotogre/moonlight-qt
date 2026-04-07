@@ -117,6 +117,16 @@ public:
         return s_ActiveSession;
     }
 
+    bool isZoomActive()
+    {
+        return m_ZoomActive;
+    }
+
+    void setZoomActive(bool active)
+    {
+        m_ZoomActive = active;
+    }
+
     Overlay::OverlayManager& getOverlayManager()
     {
         return m_OverlayManager;
@@ -289,6 +299,8 @@ private:
 
     Overlay::OverlayManager m_OverlayManager;
     StreamRecorder m_StreamRecorder;
+
+    bool m_ZoomActive = false;
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
