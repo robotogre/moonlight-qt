@@ -2072,6 +2072,9 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_Pkt->data = reinterpret_cast<uint8_t*>(m_DecodeBuffer.data());
     m_Pkt->size = offset;
 
+    // Write raw video data to recording if active
+    Session::get()->getStreamRecorder().writeVideoData(m_DecodeBuffer.data(), offset, du->frameType == FRAME_TYPE_IDR);
+
     if (du->frameType == FRAME_TYPE_IDR) {
         m_Pkt->flags = AV_PKT_FLAG_KEY;
     }

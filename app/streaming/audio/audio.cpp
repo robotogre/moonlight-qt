@@ -222,6 +222,11 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
             desiredBufferSize = 0;
         }
 
+        // Write decoded audio to recording if active
+        if (desiredBufferSize > 0) {
+            s_ActiveSession->m_StreamRecorder.writeAudioData(buffer, desiredBufferSize);
+        }
+
         if (!s_ActiveSession->m_AudioRenderer->submitAudio(desiredBufferSize)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "Reinitializing audio renderer after failure");

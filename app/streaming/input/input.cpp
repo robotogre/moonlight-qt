@@ -127,6 +127,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleCrosshair].scanCode = SDL_SCANCODE_R;
     m_SpecialKeyCombos[KeyComboToggleCrosshair].enabled = true;
 
+    m_SpecialKeyCombos[KeyComboToggleRecording].keyCombo = KeyComboToggleRecording;
+    m_SpecialKeyCombos[KeyComboToggleRecording].keyCode = SDLK_g;
+    m_SpecialKeyCombos[KeyComboToggleRecording].scanCode = SDL_SCANCODE_G;
+    m_SpecialKeyCombos[KeyComboToggleRecording].enabled = true;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 

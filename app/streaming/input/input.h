@@ -169,6 +169,7 @@ private:
         KeyComboQuitAndExit,
         KeyComboToggleMouseForwarding,
         KeyComboToggleCrosshair,
+        KeyComboToggleRecording,
         KeyComboMax
     };
 

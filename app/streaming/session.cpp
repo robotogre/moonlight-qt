@@ -1551,6 +1551,44 @@ void Session::notifyMouseEmulationMode(bool enabled)
     }
 }
 
+void Session::toggleRecording()
+{
+    if (m_StreamRecorder.isRecording()) {
+        m_StreamRecorder.stopRecording();
+        m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording stopped");
+        m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Recording stopped (Ctrl+Alt+Shift+G to toggle)");
+    }
+    else {
+        int sampleSize = 4; // Float32
+        bool isFloat = true;
+
+        if (m_AudioRenderer != nullptr) {
+            sampleSize = m_AudioRenderer->getAudioBufferSampleSize();
+            isFloat = (m_AudioRenderer->getAudioBufferFormat() == IAudioRenderer::AudioFormat::Float32NE);
+        }
+
+        if (m_StreamRecorder.startRecording(
+                m_ActiveVideoFormat, m_ActiveVideoWidth, m_ActiveVideoHeight, m_ActiveVideoFrameRate,
+                m_ActiveAudioConfig.sampleRate, m_ActiveAudioConfig.channelCount,
+                sampleSize, isFloat)) {
+            // Request an IDR frame so the recording starts with a keyframe
+            LiRequestIdrFrame();
+            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording started");
+            m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Recording started (Ctrl+Alt+Shift+G to toggle)");
+        }
+        else {
+            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording failed to start");
+            m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Failed to start recording");
+        }
+    }
+}
+
 class AsyncConnectionStartThread : public QThread
 {
 public:
@@ -2320,6 +2358,11 @@ DispatchDeferredCleanup:
     // interfere with SDLGamepadKeyNavigation.
     delete m_InputHandler;
     m_InputHandler = nullptr;
+
+    // Stop recording if active before tearing down
+    if (m_StreamRecorder.isRecording()) {
+        m_StreamRecorder.stopRecording();
+    }
 
     // Destroy the decoder, since this must be done on the main thread
     // NB: This must happen before LiStopConnection() for pull-based

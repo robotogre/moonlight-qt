@@ -153,6 +153,10 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
                     Session::get()->getOverlayManager().isCrosshairEnabled() ? "ENABLED" : "DISABLED");
         break;
 
+    case KeyComboToggleRecording:
+        Session::get()->toggleRecording();
+        break;
+
     case KeyComboQuitAndExit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quitAndExit key combo");
