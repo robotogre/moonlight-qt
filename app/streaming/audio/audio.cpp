@@ -135,11 +135,30 @@ int Session::arInit(int /* audioConfiguration */,
 {
     SDL_memcpy(&s_ActiveSession->m_OriginalAudioConfig, opusConfig, sizeof(*opusConfig));
     s_ActiveSession->initializeAudioRenderer();
+
+    // Start the replay buffer now that we have audio params
+    int sampleSize = 4; // Float32 default
+    bool isFloat = true;
+    if (s_ActiveSession->m_AudioRenderer != nullptr) {
+        sampleSize = s_ActiveSession->m_AudioRenderer->getAudioBufferSampleSize();
+        isFloat = (s_ActiveSession->m_AudioRenderer->getAudioBufferFormat() == IAudioRenderer::AudioFormat::Float32NE);
+    }
+    s_ActiveSession->m_StreamRecorder.startBuffering(
+        s_ActiveSession->m_ActiveVideoFormat,
+        s_ActiveSession->m_ActiveVideoWidth,
+        s_ActiveSession->m_ActiveVideoHeight,
+        s_ActiveSession->m_ActiveVideoFrameRate,
+        s_ActiveSession->m_ActiveAudioConfig.sampleRate,
+        s_ActiveSession->m_ActiveAudioConfig.channelCount,
+        sampleSize, isFloat);
+
     return 0;
 }
 
 void Session::arCleanup()
 {
+    s_ActiveSession->m_StreamRecorder.stopBuffering();
+
     delete s_ActiveSession->m_AudioRenderer;
     s_ActiveSession->m_AudioRenderer = nullptr;
 

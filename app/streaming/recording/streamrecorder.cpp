@@ -25,6 +25,7 @@ StreamRecorder::StreamRecorder()
       m_FrameCount(0)
 {
     SDL_AtomicSet(&m_IsRecording, 0);
+    SDL_AtomicSet(&m_IsBuffering, 0);
 }
 
 StreamRecorder::~StreamRecorder()
@@ -32,11 +33,55 @@ StreamRecorder::~StreamRecorder()
     if (isRecording()) {
         stopRecording();
     }
+    if (isBuffering()) {
+        stopBuffering();
+    }
     SDL_DestroyMutex(m_Mutex);
 }
 
-bool StreamRecorder::startRecording(int videoFormat, int width, int height, int fps,
-                                    int sampleRate, int channelCount, int sampleSize, bool isFloatAudio)
+void StreamRecorder::startBuffering(int videoFormat, int width, int height, int fps,
+                                     int sampleRate, int channelCount, int sampleSize, bool isFloatAudio)
+{
+    SDL_LockMutex(m_Mutex);
+
+    m_VideoFormat = videoFormat;
+    m_Width = width;
+    m_Height = height;
+    m_Fps = fps;
+    m_SampleRate = sampleRate;
+    m_ChannelCount = channelCount;
+    m_SampleSize = sampleSize;
+    m_IsFloatAudio = isFloatAudio;
+    m_KeyframeInterval = fps * 2; // Request IDR every 2 seconds
+    m_FramesSinceLastKeyframe = 0;
+    m_GotFirstKeyframe = false;
+
+    m_VideoBuffer.clear();
+    m_AudioBuffer.clear();
+
+    SDL_AtomicSet(&m_IsBuffering, 1);
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "StreamRecorder: Replay buffer active (30s)");
+
+    SDL_UnlockMutex(m_Mutex);
+}
+
+void StreamRecorder::stopBuffering()
+{
+    SDL_LockMutex(m_Mutex);
+
+    SDL_AtomicSet(&m_IsBuffering, 0);
+    m_VideoBuffer.clear();
+    m_AudioBuffer.clear();
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "StreamRecorder: Replay buffer stopped");
+
+    SDL_UnlockMutex(m_Mutex);
+}
+
+bool StreamRecorder::startRecording()
 {
     SDL_LockMutex(m_Mutex);
 
@@ -55,10 +100,10 @@ bool StreamRecorder::startRecording(int videoFormat, int width, int height, int 
 
     // Determine video file extension
     QString videoExt;
-    if (videoFormat & (VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_MAIN10 |
+    if (m_VideoFormat & (VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_MAIN10 |
                        VIDEO_FORMAT_H265_REXT8_444 | VIDEO_FORMAT_H265_REXT10_444)) {
         videoExt = ".h265";
-    } else if (videoFormat & (VIDEO_FORMAT_AV1_MAIN8 | VIDEO_FORMAT_AV1_MAIN10 |
+    } else if (m_VideoFormat & (VIDEO_FORMAT_AV1_MAIN8 | VIDEO_FORMAT_AV1_MAIN10 |
                               VIDEO_FORMAT_AV1_HIGH8_444 | VIDEO_FORMAT_AV1_HIGH10_444)) {
         videoExt = ".av1";
     } else {
@@ -91,26 +136,14 @@ bool StreamRecorder::startRecording(int videoFormat, int width, int height, int 
         return false;
     }
 
-    m_VideoFormat = videoFormat;
-    m_Width = width;
-    m_Height = height;
-    m_Fps = fps;
-    m_SampleRate = sampleRate;
-    m_ChannelCount = channelCount;
-    m_SampleSize = sampleSize;
-    m_IsFloatAudio = isFloatAudio;
-    m_GotFirstKeyframe = false;
     m_AudioDataSize = 0;
-    m_FramesSinceLastKeyframe = 0;
-    m_KeyframeInterval = fps * 2; // Request IDR every 2 seconds
     m_VideoDataSize = 0;
-    m_RecordingStartTicks = SDL_GetTicks();
     m_FrameCount = 0;
 
     // Write WAV header placeholder (44 bytes, will be finalized on stop)
-    uint16_t audioFormat = isFloatAudio ? 3 : 1; // 3 = IEEE float, 1 = PCM
-    int byteRate = sampleRate * channelCount * sampleSize;
-    int blockAlign = channelCount * sampleSize;
+    uint16_t audioFormat = m_IsFloatAudio ? 3 : 1; // 3 = IEEE float, 1 = PCM
+    int byteRate = m_SampleRate * m_ChannelCount * m_SampleSize;
+    int blockAlign = m_ChannelCount * m_SampleSize;
 
     // RIFF header
     fwrite("RIFF", 1, 4, m_AudioFile);
@@ -123,20 +156,23 @@ bool StreamRecorder::startRecording(int videoFormat, int width, int height, int 
     uint32_t fmtSize = 16;
     fwrite(&fmtSize, 4, 1, m_AudioFile);
     fwrite(&audioFormat, 2, 1, m_AudioFile);
-    uint16_t channels16 = (uint16_t)channelCount;
+    uint16_t channels16 = (uint16_t)m_ChannelCount;
     fwrite(&channels16, 2, 1, m_AudioFile);
-    uint32_t sampleRate32 = (uint32_t)sampleRate;
+    uint32_t sampleRate32 = (uint32_t)m_SampleRate;
     fwrite(&sampleRate32, 4, 1, m_AudioFile);
     uint32_t byteRate32 = (uint32_t)byteRate;
     fwrite(&byteRate32, 4, 1, m_AudioFile);
     uint16_t blockAlign16 = (uint16_t)blockAlign;
     fwrite(&blockAlign16, 2, 1, m_AudioFile);
-    uint16_t bitsPerSample = (uint16_t)(sampleSize * 8);
+    uint16_t bitsPerSample = (uint16_t)(m_SampleSize * 8);
     fwrite(&bitsPerSample, 2, 1, m_AudioFile);
 
     // data subchunk
     fwrite("data", 1, 4, m_AudioFile);
     fwrite(&placeholder, 4, 1, m_AudioFile); // DataSize (placeholder)
+
+    // Flush buffered replay data to files
+    flushBuffersToFiles();
 
     SDL_AtomicSet(&m_IsRecording, 1);
 
@@ -146,6 +182,59 @@ bool StreamRecorder::startRecording(int videoFormat, int width, int height, int 
 
     SDL_UnlockMutex(m_Mutex);
     return true;
+}
+
+void StreamRecorder::flushBuffersToFiles()
+{
+    // Must be called with m_Mutex held and files open
+
+    // Find the oldest keyframe in the video buffer
+    size_t keyframeIdx = 0;
+    bool foundKeyframe = false;
+    for (size_t i = 0; i < m_VideoBuffer.size(); i++) {
+        if (m_VideoBuffer[i].isKeyframe) {
+            keyframeIdx = i;
+            foundKeyframe = true;
+            break; // Take the oldest keyframe (trimBuffers already removed stale ones)
+        }
+    }
+
+    if (!foundKeyframe || m_VideoBuffer.empty()) {
+        // No keyframe in buffer — start fresh from live data
+        m_RecordingStartTicks = SDL_GetTicks();
+        m_GotFirstKeyframe = false;
+        m_VideoBuffer.clear();
+        m_AudioBuffer.clear();
+        return;
+    }
+
+    Uint32 keyframeTimestamp = m_VideoBuffer[keyframeIdx].timestampMs;
+    m_RecordingStartTicks = keyframeTimestamp;
+
+    // Write video frames from keyframe onward
+    for (size_t i = keyframeIdx; i < m_VideoBuffer.size(); i++) {
+        fwrite(m_VideoBuffer[i].data.data(), 1, m_VideoBuffer[i].data.size(), m_VideoFile);
+        m_VideoDataSize += m_VideoBuffer[i].data.size();
+        m_FrameCount++;
+    }
+
+    // Write audio chunks from keyframe timestamp onward
+    for (size_t i = 0; i < m_AudioBuffer.size(); i++) {
+        if (m_AudioBuffer[i].timestampMs >= keyframeTimestamp) {
+            fwrite(m_AudioBuffer[i].data.data(), 1, m_AudioBuffer[i].data.size(), m_AudioFile);
+            m_AudioDataSize += m_AudioBuffer[i].data.size();
+        }
+    }
+
+    m_GotFirstKeyframe = true;
+
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "StreamRecorder: Flushed %zu video frames, buffer spanned ~%u ms",
+                m_VideoBuffer.size() - keyframeIdx,
+                m_VideoBuffer.back().timestampMs - keyframeTimestamp);
+
+    m_VideoBuffer.clear();
+    m_AudioBuffer.clear();
 }
 
 void StreamRecorder::stopRecording()
@@ -181,36 +270,64 @@ void StreamRecorder::stopRecording()
         session->getOverlayManager().setOverlayState(Overlay::OverlayStatusUpdate, false);
     }
 
+    // Resume buffering fresh (m_IsBuffering stays set from startBuffering)
+    m_GotFirstKeyframe = false;
+    m_VideoBuffer.clear();
+    m_AudioBuffer.clear();
+
     SDL_UnlockMutex(m_Mutex);
 
     // Mux in a separate step (outside the lock)
     muxToMkv();
 }
 
+void StreamRecorder::trimBuffers()
+{
+    // Must be called with m_Mutex held
+    if (m_VideoBuffer.empty()) {
+        return;
+    }
+
+    Uint32 newestTimestamp = m_VideoBuffer.back().timestampMs;
+    Uint32 cutoff = (newestTimestamp > BUFFER_DURATION_MS) ? (newestTimestamp - BUFFER_DURATION_MS) : 0;
+
+    // Find the most recent keyframe that is at or before the cutoff.
+    // Everything before that keyframe is useless (can't decode without it).
+    size_t eraseUpTo = 0;
+    bool foundExpiredKeyframe = false;
+    for (size_t i = 0; i < m_VideoBuffer.size(); i++) {
+        if (m_VideoBuffer[i].timestampMs > cutoff) {
+            break; // Past the cutoff, stop searching
+        }
+        if (m_VideoBuffer[i].isKeyframe) {
+            eraseUpTo = i;
+            foundExpiredKeyframe = true;
+        }
+    }
+
+    if (foundExpiredKeyframe && eraseUpTo > 0) {
+        m_VideoBuffer.erase(m_VideoBuffer.begin(), m_VideoBuffer.begin() + eraseUpTo);
+
+        // Trim audio to match the oldest remaining video timestamp
+        if (!m_VideoBuffer.empty()) {
+            Uint32 oldestVideoTs = m_VideoBuffer.front().timestampMs;
+            while (!m_AudioBuffer.empty() && m_AudioBuffer.front().timestampMs < oldestVideoTs) {
+                m_AudioBuffer.pop_front();
+            }
+        }
+    }
+}
+
 void StreamRecorder::writeVideoData(const char* data, int size, bool isKeyframe)
 {
-    if (!SDL_AtomicGet(&m_IsRecording)) {
+    // Gate on buffering — active for the entire stream duration
+    if (!SDL_AtomicGet(&m_IsBuffering)) {
         return;
     }
 
     SDL_LockMutex(m_Mutex);
 
-    if (!m_VideoFile) {
-        SDL_UnlockMutex(m_Mutex);
-        return;
-    }
-
-    // Skip frames until we get the first keyframe
-    if (!m_GotFirstKeyframe) {
-        if (!isKeyframe) {
-            SDL_UnlockMutex(m_Mutex);
-            return;
-        }
-        m_GotFirstKeyframe = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "StreamRecorder: Got first keyframe, video recording active");
-    }
-
+    // Always request IDR every 2 seconds (whether buffering or recording)
     if (isKeyframe) {
         m_FramesSinceLastKeyframe = 0;
     } else {
@@ -221,26 +338,55 @@ void StreamRecorder::writeVideoData(const char* data, int size, bool isKeyframe)
         }
     }
 
-    fwrite(data, 1, size, m_VideoFile);
-    m_VideoDataSize += size;
-    m_FrameCount++;
-
-    // Update overlay every second
-    if (m_Fps > 0 && (m_FrameCount % m_Fps) == 0) {
-        Uint32 elapsedMs = SDL_GetTicks() - m_RecordingStartTicks;
-        int totalSecs = elapsedMs / 1000;
-        int mins = totalSecs / 60;
-        int secs = totalSecs % 60;
-        double totalGB = (double)(m_VideoDataSize + m_AudioDataSize) / (1024.0 * 1024.0 * 1024.0);
-
-        char statusBuf[64];
-        SDL_snprintf(statusBuf, sizeof(statusBuf), "REC %02d:%02d | %.2f GB", mins, secs, totalGB);
-
-        Session* session = Session::get();
-        if (session) {
-            session->getOverlayManager().updateOverlayText(Overlay::OverlayStatusUpdate, statusBuf);
-            session->getOverlayManager().setOverlayState(Overlay::OverlayStatusUpdate, true);
+    if (SDL_AtomicGet(&m_IsRecording)) {
+        // Recording mode: write directly to file
+        if (!m_VideoFile) {
+            SDL_UnlockMutex(m_Mutex);
+            return;
         }
+
+        // Skip frames until we get the first keyframe (after flush)
+        if (!m_GotFirstKeyframe) {
+            if (!isKeyframe) {
+                SDL_UnlockMutex(m_Mutex);
+                return;
+            }
+            m_GotFirstKeyframe = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "StreamRecorder: Got first keyframe, video recording active");
+        }
+
+        fwrite(data, 1, size, m_VideoFile);
+        m_VideoDataSize += size;
+        m_FrameCount++;
+
+        // Update overlay every second
+        if (m_Fps > 0 && (m_FrameCount % m_Fps) == 0) {
+            Uint32 elapsedMs = SDL_GetTicks() - m_RecordingStartTicks;
+            int totalSecs = elapsedMs / 1000;
+            int mins = totalSecs / 60;
+            int secs = totalSecs % 60;
+            double totalGB = (double)(m_VideoDataSize + m_AudioDataSize) / (1024.0 * 1024.0 * 1024.0);
+
+            char statusBuf[64];
+            SDL_snprintf(statusBuf, sizeof(statusBuf), "REC %02d:%02d | %.2f GB", mins, secs, totalGB);
+
+            Session* session = Session::get();
+            if (session) {
+                session->getOverlayManager().updateOverlayText(Overlay::OverlayStatusUpdate, statusBuf);
+                session->getOverlayManager().setOverlayState(Overlay::OverlayStatusUpdate, true);
+            }
+        }
+    }
+    else {
+        // Buffering mode: push to deque
+        BufferedVideoFrame frame;
+        frame.data.assign(data, data + size);
+        frame.isKeyframe = isKeyframe;
+        frame.timestampMs = SDL_GetTicks();
+        m_VideoBuffer.push_back(std::move(frame));
+
+        trimBuffers();
     }
 
     SDL_UnlockMutex(m_Mutex);
@@ -248,19 +394,30 @@ void StreamRecorder::writeVideoData(const char* data, int size, bool isKeyframe)
 
 void StreamRecorder::writeAudioData(const void* data, int sizeBytes)
 {
-    if (!SDL_AtomicGet(&m_IsRecording)) {
+    // Gate on buffering — active for the entire stream duration
+    if (!SDL_AtomicGet(&m_IsBuffering)) {
         return;
     }
 
     SDL_LockMutex(m_Mutex);
 
-    if (!m_AudioFile) {
-        SDL_UnlockMutex(m_Mutex);
-        return;
-    }
+    if (SDL_AtomicGet(&m_IsRecording)) {
+        // Recording mode: write directly to file
+        if (!m_AudioFile) {
+            SDL_UnlockMutex(m_Mutex);
+            return;
+        }
 
-    fwrite(data, 1, sizeBytes, m_AudioFile);
-    m_AudioDataSize += sizeBytes;
+        fwrite(data, 1, sizeBytes, m_AudioFile);
+        m_AudioDataSize += sizeBytes;
+    }
+    else {
+        // Buffering mode: push to deque
+        BufferedAudioChunk chunk;
+        chunk.data.assign((const char*)data, (const char*)data + sizeBytes);
+        chunk.timestampMs = SDL_GetTicks();
+        m_AudioBuffer.push_back(std::move(chunk));
+    }
 
     SDL_UnlockMutex(m_Mutex);
 }

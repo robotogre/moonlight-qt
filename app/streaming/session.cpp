@@ -1561,21 +1561,16 @@ void Session::toggleRecording()
                     "Recording stopped (Ctrl+Alt+Shift+G to toggle)");
     }
     else {
-        int sampleSize = 4; // Float32
-        bool isFloat = true;
-
-        if (m_AudioRenderer != nullptr) {
-            sampleSize = m_AudioRenderer->getAudioBufferSampleSize();
-            isFloat = (m_AudioRenderer->getAudioBufferFormat() == IAudioRenderer::AudioFormat::Float32NE);
+        if (!m_StreamRecorder.isBuffering()) {
+            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording failed: stream not active");
+            m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Failed to start recording: replay buffer not active");
+            return;
         }
 
-        if (m_StreamRecorder.startRecording(
-                m_ActiveVideoFormat, m_ActiveVideoWidth, m_ActiveVideoHeight, m_ActiveVideoFrameRate,
-                m_ActiveAudioConfig.sampleRate, m_ActiveAudioConfig.channelCount,
-                sampleSize, isFloat)) {
-            // Request an IDR frame so the recording starts with a keyframe
-            LiRequestIdrFrame();
-            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording started");
+        if (m_StreamRecorder.startRecording()) {
+            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, "Recording started (30s buffer saved)");
             m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Recording started (Ctrl+Alt+Shift+G to toggle)");
@@ -2359,9 +2354,12 @@ DispatchDeferredCleanup:
     delete m_InputHandler;
     m_InputHandler = nullptr;
 
-    // Stop recording if active before tearing down
+    // Stop recording and buffering before tearing down
     if (m_StreamRecorder.isRecording()) {
         m_StreamRecorder.stopRecording();
+    }
+    if (m_StreamRecorder.isBuffering()) {
+        m_StreamRecorder.stopBuffering();
     }
 
     // Destroy the decoder, since this must be done on the main thread
