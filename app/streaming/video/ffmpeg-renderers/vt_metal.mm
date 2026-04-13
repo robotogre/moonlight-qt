@@ -172,12 +172,12 @@ public:
         dst.h = drawableHeight;
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
-        // Apply 2x zoom centered when F key is held
+        // Apply 4.0x zoom centered when F key is held
         if (zoomActive) {
             float cx = dst.x + dst.w / 2.0f;
             float cy = dst.y + dst.h / 2.0f;
-            dst.w = (int)(dst.w * 3.5f);
-            dst.h = (int)(dst.h * 3.5f);
+            dst.w = (int)(dst.w * 4.0f);
+            dst.h = (int)(dst.h * 4.0f);
             dst.x = (int)(cx - dst.w / 2.0f);
             dst.y = (int)(cy - dst.h / 2.0f);
         }
