@@ -187,6 +187,8 @@ public:
     UIDisplayMode uiDisplayMode;
     Language language;
     CaptureSysKeysMode captureSysKeysMode;
+    float mouseSensitivity;
+    float mouseAccelExponent;
 
 signals:
     void displayModeChanged();

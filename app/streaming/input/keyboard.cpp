@@ -157,6 +157,56 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         Session::get()->toggleRecording();
         break;
 
+    case KeyComboToggleZoom:
+        Session::get()->toggleZoomEnabled();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Zoom feature %s (Ctrl+Alt+Shift+Y to toggle)",
+                    Session::get()->isZoomEnabled() ? "ENABLED" : "DISABLED");
+        break;
+
+    case KeyComboToggleGamepadMode:
+        m_GamepadModeEnabled = !m_GamepadModeEnabled;
+        if (m_GamepadModeEnabled) {
+            // Send controller arrival event — Xbox controller with analog triggers
+            uint32_t supportedButtonFlags =
+                A_FLAG | B_FLAG | X_FLAG | Y_FLAG |
+                UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+                LB_FLAG | RB_FLAG |
+                PLAY_FLAG | BACK_FLAG |
+                LS_CLK_FLAG | RS_CLK_FLAG |
+                SPECIAL_FLAG;
+
+            LiSendControllerArrivalEvent(
+                m_VirtualGamepadIndex,
+                0x1,  // activeGamepadMask: controller 0 present
+                LI_CTYPE_XBOX,
+                supportedButtonFlags,
+                LI_CCAP_ANALOG_TRIGGERS);
+
+            m_VirtualGamepadArrived = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Gamepad mode ENABLED - touchpad -> right stick (Ctrl+Alt+Shift+J)");
+        }
+        else {
+            // Send all-zeros event with cleared mask to signal controller removal
+            LiSendMultiControllerEvent(
+                m_VirtualGamepadIndex,
+                0x0,  // activeGamepadMask: no controllers
+                0, 0, 0, 0, 0, 0, 0);
+
+            m_VirtualGamepadArrived = false;
+
+            // Cancel any pending reset timer
+            if (m_GamepadResetTimer != 0) {
+                SDL_RemoveTimer(m_GamepadResetTimer);
+                m_GamepadResetTimer = 0;
+            }
+
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Gamepad mode DISABLED (Ctrl+Alt+Shift+J)");
+        }
+        break;
+
     case KeyComboQuitAndExit:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected quitAndExit key combo");

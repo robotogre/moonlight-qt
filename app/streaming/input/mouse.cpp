@@ -1,16 +1,80 @@
 #include "input.h"
+#include "streaming/session.h"
 
 #include <Limelight.h>
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
 
+#ifdef Q_OS_DARWIN
+#include "rawinput_mac.h"
+#endif
+
+#include <cmath>
+
+Uint32 SdlInputHandler::gamepadResetTimerCallback(Uint32 interval, void* param)
+{
+    SdlInputHandler* me = reinterpret_cast<SdlInputHandler*>(param);
+
+    // Send centered stick event (all zeros)
+    LiSendMultiControllerEvent(
+        me->m_VirtualGamepadIndex,
+        0x1,
+        0, 0, 0, 0, 0, 0, 0);
+
+    me->m_GamepadResetTimer = 0;
+    return 0; // Don't repeat
+}
+
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
     int button;
 
-    if (m_MouseForwardingDisabled) {
+#ifdef Q_OS_DARWIN
+    // Pressing/releasing the trackpad shifts the finger slightly.
+    // Reset raw trackpad tracking so the displacement is absorbed.
+    // Also zero the fractional accumulators so any displacement deltas
+    // already drained by the timer (sitting in the accumulators waiting
+    // to be sent as mouse moves) are discarded.
+    if (m_RawTrackpad) {
+        m_DeaccelXAccum = 0.0;
+        m_DeaccelYAccum = 0.0;
+        m_RawTrackpad->resetTracking();
+    }
+#endif
+
+    if (m_MouseForwardingDisabled && !m_GamepadModeEnabled) {
         return;
     }
+
+    if (m_GamepadModeEnabled) {
+        if (event->which == SDL_TOUCH_MOUSEID) {
+            return;
+        }
+
+        unsigned char lt = 0, rt = 0;
+
+        if (event->button == SDL_BUTTON_LEFT) {
+            rt = (event->state == SDL_PRESSED) ? 0xFF : 0x00;
+        }
+        else if (event->button == SDL_BUTTON_RIGHT) {
+            lt = (event->state == SDL_PRESSED) ? 0xFF : 0x00;
+        }
+        else {
+            // Pass other buttons through as normal mouse buttons
+            goto normal_mouse_button;
+        }
+
+        LiSendMultiControllerEvent(
+            m_VirtualGamepadIndex,
+            0x1,
+            0,      // no buttons
+            lt, rt,
+            0, 0,   // left stick centered
+            0, 0);  // right stick centered
+        return;
+    }
+
+    normal_mouse_button:
 
     if (event->which == SDL_TOUCH_MOUSEID) {
         // Ignore synthetic mouse events
@@ -74,7 +138,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 
 void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 {
-    if (m_MouseForwardingDisabled) {
+    if (m_MouseForwardingDisabled && !m_GamepadModeEnabled) {
         return;
     }
 
@@ -104,6 +168,39 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
 
     // We should not reference the original event anymore
     event = nullptr;
+
+    if (m_GamepadModeEnabled) {
+        // Convert mouse delta to right-stick deflection.
+        // sensitivity = pixels of mouse delta for full stick deflection.
+        // Trackpad deltas range from ~3 (slow) to ~300 (fast swipe),
+        // so 200 gives good analog range: slow=~5%, medium=~20%, fast=100%.
+        const float sensitivity = 200.0f;
+
+        short rsX = (short)SDL_clamp((int)(xrel * (32767.0f / sensitivity)), -32768, 32767);
+        short rsY = (short)SDL_clamp((int)(yrel * (32767.0f / sensitivity)), -32768, 32767);
+
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "GAMEPAD: xrel=%d yrel=%d -> rsX=%d rsY=%d",
+                    xrel, yrel, rsX, rsY);
+
+        LiSendMultiControllerEvent(
+            m_VirtualGamepadIndex,
+            0x1,        // active mask
+            0,          // no buttons
+            0, 0,       // triggers
+            0, 0,       // left stick centered
+            rsX, rsY);  // right stick = mouse delta
+
+        // Reset timer: when no new motion arrives within 16ms,
+        // snap the stick back to center.
+        if (m_GamepadResetTimer != 0) {
+            SDL_RemoveTimer(m_GamepadResetTimer);
+        }
+        // Mouse events stream at ~125Hz while finger moves. A 150ms gap
+        // means the finger has stopped — snap stick back to center.
+        m_GamepadResetTimer = SDL_AddTimer(150, gamepadResetTimerCallback, this);
+        return;
+    }
 
     if (m_AbsoluteMouseMode) {
         int windowWidth, windowHeight;
@@ -158,13 +255,87 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         m_MouseWasInVideoRegion = mouseInVideoRegion;
     }
     else {
+#ifdef Q_OS_DARWIN
+        // When raw trackpad is active, trackpad deltas are sent via the
+        // timer-driven sendRawTrackpadDeltas() path instead. Discard the
+        // SDL event's trackpad deltas to avoid double-sending.
+        if (m_RawTrackpad && m_RawTrackpad->isActive()) {
+            return;
+        }
+#endif
+
+        // Apply de-acceleration curve to counteract macOS trackpad acceleration.
+        // Formula: output = sensitivity * sign(delta) * pow(abs(delta), exponent)
+        // exponent < 1.0 compresses large deltas (counteracts OS acceleration)
+        // exponent = 1.0 is linear (sensitivity scaling only)
+        // Default: sensitivity=1.0, exponent=0.5 (square root curve)
+        if (m_MouseAccelExponent != 1.0f || m_MouseSensitivity != 1.0f) {
+            double dx = (double)xrel;
+            double dy = (double)yrel;
+
+            double absDx = std::abs(dx);
+            double absDy = std::abs(dy);
+
+            if (absDx > 0.0) {
+                dx = std::copysign(std::pow(absDx, (double)m_MouseAccelExponent), dx) * (double)m_MouseSensitivity;
+            }
+            if (absDy > 0.0) {
+                dy = std::copysign(std::pow(absDy, (double)m_MouseAccelExponent), dy) * (double)m_MouseSensitivity;
+            }
+
+            // Accumulate fractional remainders so small movements aren't lost
+            m_DeaccelXAccum += dx;
+            m_DeaccelYAccum += dy;
+            xrel = (int)m_DeaccelXAccum;
+            yrel = (int)m_DeaccelYAccum;
+            m_DeaccelXAccum -= xrel;
+            m_DeaccelYAccum -= yrel;
+        }
+
+        // When F is held, zoom is 4x so halve mouse sensitivity to compensate.
+        if (Session::get()->isZoomActive()) {
+            static double xAccum = 0.0, yAccum = 0.0;
+            xAccum += xrel * 0.5;
+            yAccum += yrel * 0.5;
+            xrel = (int)xAccum;
+            yrel = (int)yAccum;
+            xAccum -= xrel;
+            yAccum -= yrel;
+        }
+
         LiSendMouseMoveEvent(xrel, yrel);
     }
 }
 
+void SdlInputHandler::sendRawTrackpadDeltas()
+{
+#ifdef Q_OS_DARWIN
+    if (!m_RawTrackpad || !isCaptureActive() || m_AbsoluteMouseMode || m_GamepadModeEnabled) {
+        return;
+    }
+
+    double rawDx, rawDy;
+    if (m_RawTrackpad->drainDeltas(rawDx, rawDy)) {
+        rawDx *= (double)m_MouseSensitivity;
+        rawDy *= (double)m_MouseSensitivity;
+
+        m_DeaccelXAccum += rawDx;
+        m_DeaccelYAccum += rawDy;
+        short xrel = (short)m_DeaccelXAccum;
+        short yrel = (short)m_DeaccelYAccum;
+        m_DeaccelXAccum -= xrel;
+        m_DeaccelYAccum -= yrel;
+
+        if (xrel != 0 || yrel != 0) {
+            LiSendMouseMoveEvent(xrel, yrel);
+        }
+    }
+#endif
+}
+
 void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
 {
-    if (m_MouseForwardingDisabled) {
+    if (m_MouseForwardingDisabled && !m_GamepadModeEnabled) {
         return;
     }
 

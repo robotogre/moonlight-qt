@@ -119,12 +119,25 @@ public:
 
     bool isZoomActive()
     {
-        return m_ZoomActive;
+        return m_ZoomEnabled && m_ZoomActive;
     }
 
     void setZoomActive(bool active)
     {
         m_ZoomActive = active;
+    }
+
+    bool isZoomEnabled()
+    {
+        return m_ZoomEnabled;
+    }
+
+    void toggleZoomEnabled()
+    {
+        m_ZoomEnabled = !m_ZoomEnabled;
+        if (!m_ZoomEnabled) {
+            m_ZoomActive = false;
+        }
     }
 
     Overlay::OverlayManager& getOverlayManager()
@@ -301,6 +314,7 @@ private:
     StreamRecorder m_StreamRecorder;
 
     bool m_ZoomActive = false;
+    bool m_ZoomEnabled = true;
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;

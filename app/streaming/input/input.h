@@ -5,6 +5,10 @@
 
 #include "SDL_compat.h"
 
+#ifdef Q_OS_DARWIN
+class MacRawTrackpad;
+#endif
+
 struct GamepadState {
     SDL_GameController* controller;
     SDL_JoystickID jsId;
@@ -130,6 +134,8 @@ public:
 
     void handleTouchFingerEvent(SDL_TouchFingerEvent* event);
 
+    void sendRawTrackpadDeltas();
+
     int getAttachedGamepadMask();
 
     void raiseAllKeys();
@@ -170,6 +176,8 @@ private:
         KeyComboToggleMouseForwarding,
         KeyComboToggleCrosshair,
         KeyComboToggleRecording,
+        KeyComboToggleZoom,
+        KeyComboToggleGamepadMode,
         KeyComboMax
     };
 
@@ -204,6 +212,9 @@ private:
 
     static
     Uint32 dragTimerCallback(Uint32 interval, void* param);
+
+    static
+    Uint32 gamepadResetTimerCallback(Uint32 interval, void* param);
 
     SDL_Window* m_Window;
     bool m_MultiController;
@@ -242,6 +253,14 @@ private:
     bool m_AbsoluteMouseMode;
     bool m_AbsoluteTouchMode;
     bool m_MouseForwardingDisabled;
+    bool m_GamepadModeEnabled;
+    bool m_VirtualGamepadArrived;
+    short m_VirtualGamepadIndex;
+    SDL_TimerID m_GamepadResetTimer;
+    float m_MouseSensitivity;
+    float m_MouseAccelExponent;
+    double m_DeaccelXAccum;
+    double m_DeaccelYAccum;
     bool m_DisabledTouchFeedback;
 
     SDL_TouchFingerEvent m_TouchDownEvent[MAX_FINGERS];
@@ -250,6 +269,10 @@ private:
     SDL_TimerID m_DragTimer;
     char m_DragButton;
     int m_NumFingersDown;
+
+#ifdef Q_OS_DARWIN
+    MacRawTrackpad* m_RawTrackpad;
+#endif
 
     static const int k_ButtonMap[];
 };

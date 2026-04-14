@@ -5,6 +5,10 @@
 #include "path.h"
 #include "utils.h"
 
+#ifdef Q_OS_DARWIN
+#include "rawinput_mac.h"
+#endif
+
 #include <QtGlobal>
 #include <QDir>
 #include <QGuiApplication>
@@ -27,8 +31,16 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_StreamHeight(streamHeight),
       m_AbsoluteMouseMode(prefs.absoluteMouseMode),
       m_AbsoluteTouchMode(prefs.absoluteTouchMode),
+      m_MouseSensitivity(prefs.mouseSensitivity),
+      m_MouseAccelExponent(prefs.mouseAccelExponent),
+      m_DeaccelXAccum(0.0),
+      m_DeaccelYAccum(0.0),
       m_DisabledTouchFeedback(false),
       m_MouseForwardingDisabled(false),
+      m_GamepadModeEnabled(false),
+      m_VirtualGamepadArrived(false),
+      m_VirtualGamepadIndex(0),
+      m_GamepadResetTimer(0),
       m_LeftButtonReleaseTimer(0),
       m_RightButtonReleaseTimer(0),
       m_DragTimer(0),
@@ -132,6 +144,27 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleRecording].scanCode = SDL_SCANCODE_G;
     m_SpecialKeyCombos[KeyComboToggleRecording].enabled = true;
 
+    m_SpecialKeyCombos[KeyComboToggleZoom].keyCombo = KeyComboToggleZoom;
+    m_SpecialKeyCombos[KeyComboToggleZoom].keyCode = SDLK_y;
+    m_SpecialKeyCombos[KeyComboToggleZoom].scanCode = SDL_SCANCODE_Y;
+    m_SpecialKeyCombos[KeyComboToggleZoom].enabled = true;
+
+    m_SpecialKeyCombos[KeyComboToggleGamepadMode].keyCombo = KeyComboToggleGamepadMode;
+    m_SpecialKeyCombos[KeyComboToggleGamepadMode].keyCode = SDLK_j;
+    m_SpecialKeyCombos[KeyComboToggleGamepadMode].scanCode = SDL_SCANCODE_J;
+    m_SpecialKeyCombos[KeyComboToggleGamepadMode].enabled = true;
+
+#ifdef Q_OS_DARWIN
+    m_RawTrackpad = nullptr;
+    if (!m_AbsoluteMouseMode) {
+        m_RawTrackpad = new MacRawTrackpad();
+        if (!m_RawTrackpad->start()) {
+            delete m_RawTrackpad;
+            m_RawTrackpad = nullptr;
+        }
+    }
+#endif
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
@@ -215,6 +248,14 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+#ifdef Q_OS_DARWIN
+    if (m_RawTrackpad) {
+        m_RawTrackpad->stop();
+        delete m_RawTrackpad;
+        m_RawTrackpad = nullptr;
+    }
+#endif
+
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
@@ -234,6 +275,7 @@ SdlInputHandler::~SdlInputHandler()
     SDL_RemoveTimer(m_LeftButtonReleaseTimer);
     SDL_RemoveTimer(m_RightButtonReleaseTimer);
     SDL_RemoveTimer(m_DragTimer);
+    SDL_RemoveTimer(m_GamepadResetTimer);
 
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
