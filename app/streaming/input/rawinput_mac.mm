@@ -25,6 +25,10 @@ struct MacRawTrackpad::Impl {
     double accumY = 0.0;
     bool hasDelta = false;
 
+    // EMA filter state for denoising raw deltas
+    double filteredDx = 0.0;
+    double filteredDy = 0.0;
+
     bool active = false;
     SDL_TimerID pollTimer = 0;
     double scaleFactor = 1.0;
@@ -56,8 +60,10 @@ CGEventRef MacRawTrackpad::Impl::eventCallback(CGEventTapProxy proxy, CGEventTyp
         return event;
     }
 
-    // If a click reset was requested, skip this delta to absorb click displacement
+    // If a click reset was requested, zero filter state and skip this delta
     if (self->resetRequested.exchange(false)) {
+        self->filteredDx = 0.0;
+        self->filteredDy = 0.0;
         return event;
     }
 
@@ -85,8 +91,13 @@ CGEventRef MacRawTrackpad::Impl::eventCallback(CGEventTapProxy proxy, CGEventTyp
         return event;
     }
 
-    double scaledDx = rawDx * self->scaleFactor;
-    double scaledDy = rawDy * self->scaleFactor;
+    // EMA denoising: smooths high-frequency jitter without acceleration
+    static constexpr double kSmoothingAlpha = 1.0; // 1.0 = passthrough (no smoothing), 0.5 = light, 0.3 = heavy
+    self->filteredDx = kSmoothingAlpha * rawDx + (1.0 - kSmoothingAlpha) * self->filteredDx;
+    self->filteredDy = kSmoothingAlpha * rawDy + (1.0 - kSmoothingAlpha) * self->filteredDy;
+
+    double scaledDx = self->filteredDx * self->scaleFactor;
+    double scaledDy = self->filteredDy * self->scaleFactor;
 
     {
         std::lock_guard<std::mutex> lock(self->deltaMutex);
@@ -234,6 +245,8 @@ void MacRawTrackpad::resetTracking()
         m_impl->accumX = 0.0;
         m_impl->accumY = 0.0;
         m_impl->hasDelta = false;
+        m_impl->filteredDx = 0.0;
+        m_impl->filteredDy = 0.0;
     }
     // Tell the callback to skip one delta, absorbing click displacement
     m_impl->resetRequested = true;

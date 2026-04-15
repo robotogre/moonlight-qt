@@ -314,7 +314,7 @@ private:
     StreamRecorder m_StreamRecorder;
 
     bool m_ZoomActive = false;
-    bool m_ZoomEnabled = true;
+    bool m_ZoomEnabled = false;
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
