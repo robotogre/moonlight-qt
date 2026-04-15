@@ -91,8 +91,25 @@ CGEventRef MacRawTrackpad::Impl::eventCallback(CGEventTapProxy proxy, CGEventTyp
         return event;
     }
 
-    // EMA denoising: smooths high-frequency jitter without acceleration
-    static constexpr double kSmoothingAlpha = 1.0; // 1.0 = passthrough (no smoothing), 0.5 = light, 0.3 = heavy
+    // EMA (Exponential Moving Average) denoising of raw trackpad deltas.
+    //
+    // Formula: filtered = alpha * raw + (1 - alpha) * previous_filtered
+    //
+    // This smooths high-frequency jitter without introducing acceleration:
+    // - Linear filter with fixed alpha — large and small deltas get identical
+    //   proportional treatment, unlike 1-Euro which varies alpha with speed.
+    // - Unity DC gain: total displacement is preserved. During ramp-up the
+    //   filter under-reports (lags), during ramp-down it over-reports (releases
+    //   stored energy). The integral over a complete gesture is unchanged —
+    //   swipe from A to B always arrives at B.
+    // - Group delay at 125Hz: alpha=0.5 → ~8ms, alpha=0.3 → ~19ms.
+    //   Human perception of mouse latency starts around 20-30ms.
+    //
+    // Tuning:
+    //   alpha = 1.0  → passthrough (no smoothing, equivalent to raw input)
+    //   alpha = 0.5  → light smoothing, ~8ms delay
+    //   alpha = 0.3  → heavier smoothing, ~19ms delay
+    static constexpr double kSmoothingAlpha = 0.3;
     self->filteredDx = kSmoothingAlpha * rawDx + (1.0 - kSmoothingAlpha) * self->filteredDx;
     self->filteredDy = kSmoothingAlpha * rawDy + (1.0 - kSmoothingAlpha) * self->filteredDy;
 
